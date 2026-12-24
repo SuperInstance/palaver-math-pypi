@@ -26,7 +26,7 @@ from palavermath.coalition import find_coalitions, coalition_strength
 from palavermath.dialogue import build_dialogue_tree, find_consensus_path
 
 # Start a consensus session
-session = PalaverSession(threshold=0.5, step_size=0.1)
+session = PalaverSession(threshold=0.5, max_rounds=100)
 
 # Add participants with positions (e.g., 2D policy space)
 p1 = session.add_participant(position=[1.0, 0.0])   # Conservative
@@ -39,27 +39,26 @@ session.vote(participant_idx=0, proposal_idx=0)  # Accepts → shifts position
 
 # Run the full consensus loop
 result = session.compute_consensus()
-print(f"Consensus reached: {result['consensus_reached']}")
-print(f"Center: {result['center']}")
-print(f"Distance: {result['distance']}")
+print(f"Position: {result['position']}")
+print(f"Confidence: {result['confidence']}")
 print(f"Rounds: {result['rounds']}")
 
 # Check convergence
-history = session.history()
+history = session.history
 rate = convergence_rate(history)
 print(f"Converging: {is_converging(history)}")
 
 # Find coalitions
-participants = session.participants()
-coalitions = find_coalitions(participants, threshold=0.8)
-for c in coalitions:
-    print(f"Coalition of {len(c)} participants, strength: {coalition_strength(c):.2f}")
+positions = [p["position"] for p in session.participants]
+for c in find_coalitions(positions, threshold=0.8):
+    members = [positions[i] for i in c]
+    print(f"Coalition of {len(c)} participants, strength: {coalition_strength(members):.2f}")
 
 # Dialogue tree
 statements = [
-    {"statement": "We should build the road", "parent_id": None},
-    {"statement": "But what about the river?", "parent_id": 0},
-    {"statement": "We can build a bridge", "parent_id": 1},
+    {"statement": "We should build the road", "parent": None},
+    {"statement": "But what about the river?", "parent": 0},
+    {"statement": "We can build a bridge", "parent": 1},
 ]
 tree = build_dialogue_tree(statements)
 path = find_consensus_path(tree)
@@ -72,14 +71,14 @@ path = find_consensus_path(tree)
 #### `PalaverSession`
 ```python
 class PalaverSession:
-    def __init__(self, threshold=1.0, step_size=0.1, max_rounds=1000)
-    def add_participant(self, position) → int  # Returns participant index
+    def __init__(self, threshold=0.01, max_rounds=100)
+    def add_participant(self, position, name=None, influence=1.0) → int  # Returns participant index
     def add_proposal(self, position) → int     # Returns proposal index
     def vote(self, participant_idx, proposal_idx) → None
-    def compute_consensus(self) → dict  # {consensus_reached, center, distance, rounds, positions}
-    def participants(self) → list[dict]
-    def history(self) → list  # history[round][participant][dim]
-    def round(self) → int
+    def compute_consensus(self) → dict  # {position, confidence, rounds}
+    participants: list[dict]   # property
+    history: list              # property: history[round][participant][dim]
+    round: int                 # property
 ```
 
 ### `consensus` module
@@ -98,11 +97,11 @@ Weighted centroid where participants may carry different influence.
 #### `convergence_rate(session_history) → float`
 Average per-step change in consensus distance. Negative = converging.
 
-#### `predict_consensus(session, max_steps=100) → list[float]`
+#### `predict_consensus(session, max_rounds=200) → list[float]`
 Predict where the session will converge by running the convergence loop.
 
 #### `is_converging(session_history) → bool`
-True if the last few rounds show decreasing consensus distance.
+True if the consensus distance in the last snapshot is no larger than in the first.
 
 ### `coalition` module
 
@@ -122,19 +121,20 @@ Merge coalitions whose centroids are within threshold.
 @dataclass
 class DialogueNode:
     statement: str
+    speaker: str | None
     responses: list[DialogueNode]
-    depth: int
+    def depth(self) -> int
 ```
 
 #### `build_dialogue_tree(statements) → DialogueNode`
-Build a tree from flat statement records with `statement`, `parent_id`, `responses`.
+Build a tree from flat statement records with `statement`, `speaker` and `parent` (index of the parent, `None` for the root).
 
 #### `find_consensus_path(tree) → list[DialogueNode]`
 Shortest root-to-leaf path (BFS). Consensus = reaching a leaf.
 
 ## How It Works
 
-**Consensus Session:** Each participant holds a position vector. When a participant accepts a proposal, their position shifts toward the proposal by `step_size`. The session runs rounds until consensus distance drops below `threshold` or `max_rounds` is hit.
+**Consensus Session:** Each participant holds a position vector. When a participant accepts a proposal, their position shifts toward the proposal by a factor `1 / (1 + influence)`. The session runs rounds until consensus distance drops below `threshold` or `max_rounds` is hit.
 
 **Convergence:** Tracks the average distance from all participants to the geometric center over time. If this distance is decreasing, the group is converging.
 
@@ -146,7 +146,7 @@ Shortest root-to-leaf path (BFS). Consensus = reaching a leaf.
 
 **Consensus Distance:** D = (1/n) Σᵢ ||pᵢ − c|| where c = (1/n) Σᵢ pᵢ is the centroid.
 
-**Position Update:** pᵢ(t+1) = pᵢ(t) + α · (q − pᵢ(t)) where q is the accepted proposal and α is the step size. This is gradient descent toward the proposal.
+**Position Update:** pᵢ(t+1) = pᵢ(t) + α · (q − pᵢ(t)) where q is the accepted proposal and α = 1 / (1 + influence) is the participant's openness. This is gradient descent toward the proposal.
 
 **Convergence Rate:** r = (1/T) Σₜ (D(t+1) − D(t)). Negative r means converging.
 
